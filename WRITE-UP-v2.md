@@ -186,23 +186,18 @@ with every proposal + rationale audited to MLflow.
 
 ## How AI was used to build this
 
-Built with AI (Claude / Claude Code) as a pair-engineer — and the build discipline is *the same pattern
-the product uses:* **AI proposes, deterministic checks dispose.**
+I built this with Claude (via Claude Code) as a pair-engineer, working **one deliverable at a time**:
 
-- **Contract-first, parallel build.** Freeze a shared interface (`CONTRACTS.md` /
-  `DOWNSTREAM_CONTRACTS.md`) → implement components in parallel against it → integrate + static-verify →
-  an **adversarial review** across dimensions (correctness, the latency rule, agentic-safety,
-  byte-level conformance). Those reviews surfaced **9** findings (serving) + **13** (downstream) — all
-  fixed; a **14th** (a future-leak drift bug) was caught in live verification, not review.
-- **Checks were the arbiters, not the model's say-so:** frozen contracts, `py_compile` / `go build`,
-  ONNX **parity checks**, the **eval gate**, and **live Docker runs**. Nothing shipped that a check
-  didn't pass.
-- **AI got things wrong and the checks caught them** — stated honestly: clean-checkout dependency pins
-  (sklearn ≥1.7 for the pickled model, `mlflow<3` to match the 2.14.1 server, `setuptools` for
-  `pkg_resources` under a `uv` venv), a causal-history drift bug that mis-fired on day 1, and the
-  Stages→aliases migration. Each surfaced from a *failing run*, not a hunch.
-- The later work (the A/B significance layer, both agentic loops, the Makefile, these docs) was built
-  the same way — interactively with AI, each piece **verified live before being called done**.
+1. **Absorb the brief.** Claude first read `TASK.md` and the starter code (`train.py`, `model_v0.pkl`,
+   `helper_functions.py`), so we shared the same understanding before any design.
+2. **Decide per deliverable.** For each of the five — serving, A/B, drift check, retraining, agentic —
+   we discussed the options and chose an approach *before* writing code. The **Key decisions** above are
+   the outcomes of those conversations.
+3. **Build sequentially and wire it up.** Components were built and integrated into the running stack
+   one by one — serving first, then the drift → retrain → agentic loop layered on top — not all at once.
+4. **Test live at every step.** Each piece was run on the real Docker stack and its result checked — a
+   `/predict` response, the drift flag firing ~day 31, a gate pass, a promote, an auto-opened PR —
+   before moving to the next.
 
 ## Results (verified runs)
 
