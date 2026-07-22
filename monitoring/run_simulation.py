@@ -135,7 +135,8 @@ def run_simulation(
     # edge-trigger, so the retrain->gate->promote loop would never fire on a clean checkout.
     _events_abs = events_path if os.path.isabs(events_path) else os.path.join(_REPO_ROOT, events_path)
     os.makedirs(os.path.dirname(_events_abs), exist_ok=True)
-    open(_events_abs, "w").close()
+    with open(_events_abs, "w"):
+        pass  # truncate the file; content written later by emit_drift_event (append mode)
 
     rows: list[dict] = []
     for eval_day in range(1, days + 1):
