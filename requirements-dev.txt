@@ -1,0 +1,25 @@
+# Host tooling for the scripts you run on your machine against the Docker stack:
+#   serving/seed_registry.py · monitoring/run_simulation.py · monitoring/ab_analysis.py
+# (The services themselves get their deps baked into their Docker images.)
+#
+# Install (uv recommended — much faster):
+#   uv venv .venv --python 3.11 && uv pip install --python .venv/bin/python -r requirements-dev.txt
+#   # or:  python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+#
+# Versions are pinned to the verified working set. Two hard constraints:
+#   - scikit-learn >= 1.7: model_v0.pkl was pickled with a newer sklearn (it dropped the
+#     `multi_class` attribute); an older sklearn crashes on unpickle
+#     (AttributeError: 'LogisticRegression' object has no attribute 'multi_class').
+#   - mlflow < 3: the client must match the 2.14.1 server (3.x calls endpoints 2.x lacks -> 404).
+#   - setuptools: mlflow 2.14.1 imports `pkg_resources` (from setuptools). A `uv venv` is minimal
+#     and does NOT bundle setuptools (unlike `python -m venv`), so it must be listed explicitly.
+#     Capped <81 because pkg_resources is removed in setuptools 81+.
+setuptools>=65,<81
+scikit-learn==1.9.0
+skl2onnx==1.20.0
+onnx==1.22.0
+onnxruntime==1.27.0
+mlflow==2.14.1
+pandas==2.3.3
+numpy==1.26.4
+matplotlib==3.11.1

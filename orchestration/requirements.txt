@@ -1,0 +1,11 @@
+# Deliverable #3 (retraining orchestration) — installed into the repo .venv (Python 3.11).
+pandas
+numpy
+scikit-learn
+skl2onnx
+onnx
+onnxruntime
+mlflow==2.14.1
+# Airflow is the production host; the sim driver runs retrain.py WITHOUT it.
+# Install to run the DAGs (pin to a constraints file for a real deploy).
+apache-airflow

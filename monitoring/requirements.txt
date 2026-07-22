@@ -1,0 +1,9 @@
+# Deliverable #2 (drift monitor) — installed into the repo .venv (Python 3.11).
+# Versions pinned to what the .venv already provides (see repo root).
+pandas
+numpy
+scikit-learn
+mlflow==2.14.1
+matplotlib
+# onnxruntime is used when scoring via the champion ONNX / registry_utils.
+onnxruntime

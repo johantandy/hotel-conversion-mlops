@@ -1,0 +1,12 @@
+# model-sync deps (CONTRACTS.md §6): mlflow + requests + stdlib http.server ONLY.
+# NO tritonclient — Triton is driven via its REST model-control API.
+# scikit-learn/skl2onnx/onnx/onnxruntime are here so this image can also run
+# seed_registry.py (convert + parity-check) if desired.
+mlflow>=2.14,<3
+requests>=2.31
+pandas>=2.0
+numpy>=1.26
+scikit-learn>=1.4
+skl2onnx>=1.16
+onnx>=1.16
+onnxruntime>=1.18

@@ -1,0 +1,215 @@
+# Serving stack (CONTRACTS.md §8). mlflow + triton + api-gateway + model-sync on one network.
+# Ports:  mlflow 5000 | triton 8000(http)/8002(metrics) | gateway 8080 | model-sync 9000 (internal)
+# model_repository + prediction_logs are HOST BIND MOUNTS (./triton/model_repository, ./prediction_logs)
+# so you can inspect the live model.onnx + prediction JSONL directly on the host. mlruns + airflow_home
+# stay as managed named volumes (inspect MLflow via its UI; airflow_home is internal). Generated
+# artifacts under the bind mounts are gitignored (see repo .gitignore).
+name: hotel-conversion-serving
+
+networks:
+  serving:
+    driver: bridge
+
+volumes:
+  mlruns:
+  airflow_home:
+  airflow_pgdata:
+
+# Shared config for all Airflow components (Postgres + LocalExecutor). Anchored to avoid repetition.
+x-airflow-common: &airflow-common
+  build: ./airflow
+  image: hotel-airflow:local
+  platform: linux/arm64
+  user: "0:0"
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow_dags
+    # The DAG modules import the ML stack (retrain -> train -> sklearn/scipy) at parse time, which
+    # cold-imports slower than Airflow's 30s default -> "DagBag import timeout" (empty DAG list).
+    # Bump both parse timeouts generously (best-practice would be to lazy-import inside tasks).
+    AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT: "120"
+    AIRFLOW__CORE__DAG_FILE_PROCESSOR_TIMEOUT: "120"
+    # Fixed keys so the separate webserver + scheduler agree (example values — local only).
+    AIRFLOW__WEBSERVER__SECRET_KEY: "hotel-conversion-local-secret"
+    AIRFLOW__CORE__FERNET_KEY: "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+    # ML deps for the DAG tasks (retrain.py in-process) + the serving stack it drives.
+    MLFLOW_TRACKING_URI: "http://mlflow:5000"
+    TRITON_URL: "http://triton:8000"
+    MODEL_REPOSITORY_PATH: "/models"
+    REGISTERED_MODEL_NAME: "hotel-conversion"
+  volumes:
+    - ../:/opt/project              # repo code (rw: drift DAG writes drift_history.csv/events)
+    - ./airflow/dags:/opt/airflow_dags:ro
+    - ./triton/model_repository:/models   # promote task loads into Triton (bind mount, 777)
+    - airflow_home:/opt/airflow     # SHARED so the webserver reads task logs the scheduler writes
+  networks: [serving]
+
+services:
+  # One-shot init: the app containers run as NON-root (gateway uid 65532, model-sync uid
+  # 10001), but fresh named volumes are created root-owned. This chowns them so the
+  # non-root services can write, then exits. Runs before model-sync/api-gateway.
+  volume-init:
+    image: alpine
+    # chown is best-effort on host bind mounts (some drivers reject it); the host dirs are made
+    # world-writable, so writes succeed regardless. `|| true` keeps this from failing the run.
+    command: sh -c "chown -R 10001:10001 /models 2>/dev/null || true; chown -R 65532:65532 /logs 2>/dev/null || true"
+    volumes:
+      - ./triton/model_repository:/models
+      - ./prediction_logs:/logs
+    restart: "no"
+    networks: [serving]
+
+  mlflow:
+    # Official pip-based MLflow image (CONTRACTS.md §3).
+    # Run NATIVE arm64: the amd64 image segfaults under QEMU emulation on Apple Silicon
+    # (the host sets DOCKER_DEFAULT_PLATFORM=linux/amd64). Services talk over HTTP, so a
+    # mixed-arch stack is fine; only Triton must stay amd64 (no arm64 image published).
+    platform: linux/arm64
+    image: ghcr.io/mlflow/mlflow:v2.14.1
+    command: >
+      mlflow server
+      --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlruns/mlflow.db
+      --artifacts-destination /mlruns
+      --serve-artifacts
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlruns:/mlruns
+    networks: [serving]
+
+  triton:
+    # Official NVIDIA Triton; explicit model control so model-sync drives load/unload.
+    # amd64-only image — runs under QEMU emulation on Apple Silicon (tolerated by its C++ server).
+    platform: linux/amd64
+    image: nvcr.io/nvidia/tritonserver:24.05-py3
+    command: >
+      tritonserver
+      --model-repository=/models
+      --model-control-mode=explicit
+    ports:
+      - "8000:8000"   # HTTP / KServe v2 infer + model-control (CONTRACTS.md §5, §6.3)
+      - "8002:8002"   # Prometheus metrics
+    volumes:
+      - ./triton/model_repository:/models
+    networks: [serving]
+
+  api-gateway:
+    build: ./gateway
+    platform: linux/arm64   # native Go build/run; avoids emulating the toolchain/runtime
+    depends_on:
+      triton:
+        condition: service_started
+      model-sync:
+        condition: service_started
+      volume-init:
+        condition: service_completed_successfully
+    environment:
+      GATEWAY_PORT: "8080"
+      TRITON_URL: "http://triton:8000"
+      MODEL_SYNC_URL: "http://model-sync:9000"
+      CHAMPION_MODEL: "hotel_conversion_champion"
+      CHALLENGER_MODEL: "hotel_conversion_challenger"
+      ASSIGN_SALT: "hotel-conversion-v1"
+      DEFAULT_CHALLENGER_PCT: "0"
+      PREDICTION_LOG_PATH: "/var/log/predictions/predictions.jsonl"
+      # Bearer token gating /admin/*. Local dev default; override in real deployments and
+      # keep it out of source control. Empty => admin endpoints return 503 (disabled).
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-local-dev-admin-token}"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./prediction_logs:/var/log/predictions
+    networks: [serving]
+
+  model-sync:
+    build: ./model_sync
+    platform: linux/arm64   # native Python; avoids QEMU segfaults + faster pip build
+    depends_on:
+      mlflow:
+        condition: service_started
+      triton:
+        condition: service_started
+      volume-init:
+        condition: service_completed_successfully
+    environment:
+      SYNC_PORT: "9000"
+      MLFLOW_TRACKING_URI: "http://mlflow:5000"
+      TRITON_URL: "http://triton:8000"
+      MODEL_REPOSITORY_PATH: "/models"
+      REGISTERED_MODEL_NAME: "hotel-conversion"
+    # Port 9000 intentionally NOT published — internal admin bridge only (CONTRACTS.md §8.1).
+    volumes:
+      - ./triton/model_repository:/models
+      - mlruns:/mlruns:ro
+    networks: [serving]
+
+  # --- Deliverable #3/#2 production host: Airflow (Postgres + LocalExecutor) runs the retraining +
+  # drift-monitor DAGs (ORCHESTRATION_PLAN.md / DRIFT_PLAN.md). The DAGs are THIN wrappers over
+  # orchestration/retrain.py + monitoring/drift_monitor.py — the same functions the sim runs inline.
+  # On the serving network with the model_repository bind mount + internal hostnames, the promote
+  # task does a REAL Staging->Production + Triton reload in-process (via model-sync). This replaces
+  # the fragile `airflow standalone` (SQLite + single process) with a production-shaped topology.
+  airflow-postgres:
+    image: postgres:13
+    platform: linux/arm64
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [serving]
+
+  # One-shot: migrate the metadata DB + create the admin user (admin/admin), then exit.
+  airflow-init:
+    <<: *airflow-common
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - >
+        airflow db migrate &&
+        airflow users create --username admin --password admin
+        --firstname Admin --lastname User --role Admin --email admin@example.com || true
+    restart: "no"
+
+  airflow-scheduler:
+    <<: *airflow-common
+    # LocalExecutor runs task instances in THIS container, so it needs the model_repository bind
+    # mount + internal hostnames (already in x-airflow-common) for the promote task.
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_started
+      triton:
+        condition: service_started
+      model-sync:
+        condition: service_started
+    command: scheduler
+    restart: unless-stopped
+
+  airflow-webserver:
+    <<: *airflow-common
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    command: webserver
+    ports:
+      - "8081:8080"   # Airflow UI (gateway already uses 8080)
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped

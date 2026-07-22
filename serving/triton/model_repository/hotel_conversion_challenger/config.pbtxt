@@ -1,0 +1,21 @@
+# Input/output signature is FROZEN by CONTRACTS.md §2.3 (byte-matches the ONNX signature, §1).
+# The versioned model.onnx under <version>/ is projected in by model-sync (generated; not committed).
+# NOTE: model-sync REWRITES this file on every load, pinning the exact projected version via
+# `version_policy: { specific: { versions: [ N ] } }` (CONTRACTS.md §2.3 / §6.2). This committed copy
+# is the pre-seed placeholder (no version loaded yet), so it carries no version_policy.
+name: "hotel_conversion_challenger"
+platform: "onnxruntime_onnx"
+max_batch_size: 0
+input [
+  { name: "price_ratio",    data_type: TYPE_FP32,   dims: [ -1, 1 ] },
+  { name: "lead_time_days", data_type: TYPE_FP32,   dims: [ -1, 1 ] },
+  { name: "star_rating",    data_type: TYPE_FP32,   dims: [ -1, 1 ] },
+  { name: "promo_flag",     data_type: TYPE_FP32,   dims: [ -1, 1 ] },
+  { name: "day_of_week",    data_type: TYPE_FP32,   dims: [ -1, 1 ] },
+  { name: "device",         data_type: TYPE_STRING, dims: [ -1, 1 ] },
+  { name: "market",         data_type: TYPE_STRING, dims: [ -1, 1 ] }
+]
+output [
+  { name: "label",         data_type: TYPE_INT64, dims: [ -1 ] },
+  { name: "probabilities", data_type: TYPE_FP32,  dims: [ -1, 2 ] }
+]

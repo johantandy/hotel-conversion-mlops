@@ -1,0 +1,30 @@
+# --- Runtime-generated Triton artifacts (model-sync writes these into the bind-mounted repo) ---
+# Keep the committed skeleton (config.pbtxt, .gitkeep) but ignore generated model versions.
+serving/triton/model_repository/*/[0-9]*/
+serving/triton/model_repository/**/model.onnx
+serving/triton/model_repository/**/.sync_download/
+
+# --- Prediction logs (bind-mounted, host-visible) ---
+serving/prediction_logs/*.jsonl
+
+# --- Local ML/experiment state ---
+.venv/
+mlruns/
+monitoring/drift_history.csv
+monitoring/drift_events.jsonl
+monitoring/drift_plot.png
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+
+# --- misc ---
+.DS_Store
+
+# --- Compiled Go binary (built inside the Docker image; never commit) ---
+serving/gateway/gateway
+
+# --- TEMPORARILY excluded from the initial GitHub push (remove these two lines to include) ---
+archive/
+agentic/
