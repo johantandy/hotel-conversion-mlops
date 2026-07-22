@@ -15,7 +15,7 @@ promote/rollback, and a daily drift simulation are all included and verified end
 | Deliverable | Status | Where |
 |---|---|---|
 | **Serving** — Go gateway → Triton (ONNX), MLflow registry (aliases), DIY model-sync | ✅ verified live | `serving/` |
-| **A/B** — champion/challenger split, SRM guardrail, per-variant log-loss → MLflow | ✅ verified live | `serving/gateway/`, `monitoring/ab_analysis.py` |
+| **A/B** — champion/challenger split, SRM guardrail, per-variant metrics + significance tests (conversion z-test, log-loss t-test/bootstrap CI) → verdict → MLflow | ✅ verified live | `serving/gateway/`, `monitoring/ab_analysis.py` |
 | **Promote / rollback** — alias moves + Triton reload, fail-closed | ✅ verified live | `serving/model_sync/` |
 | **Drift simulation** — daily `compute_loss` + `check_drift`, edge-triggered event | ✅ verified live | `monitoring/` |
 | **Retraining orchestration** — window ≤D-2 → gate on D-1 → promote; Airflow DAGs | ✅ verified live | `orchestration/`, `serving/airflow/` |
@@ -32,57 +32,61 @@ triggers the **retraining DAG** on a drift edge). Full picture: [WRITE-UP-v2.md]
 ## Prerequisites
 - **Docker** (Docker Desktop / Rancher Desktop) running. First run pulls the multi-GB Triton image;
   give the VM ≥ 4 CPU / 8 GB.
-- **Python 3.11** on the host (for the seed / drift-sim / A/B scripts).
+- **Python 3.11** on the host (for the seed / drift-sim / A/B scripts). **[uv](https://github.com/astral-sh/uv)**
+  is optional — `make venv` uses it when present (much faster), else falls back to `python -m venv` + pip.
+- **GNU make** (drives the whole demo; `make help` lists targets).
 - Apple Silicon: `docker-compose.yml` pins platforms for you (native arm64 for mlflow/gateway/
   model-sync/airflow; Triton runs amd64 under emulation).
 
 ## Quickstart (from a clean checkout)
 
+Everything is driven by the repo-root **`Makefile`** — run **`make help`** to list every target. Three
+phases get you to a live prediction:
+
 ```bash
-# 0) host venv for the one-shot scripts
-python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements-dev.txt
-
-# 1) bring up the stack (mlflow, triton, gateway, model-sync, + airflow)
-docker compose -f serving/docker-compose.yml up -d --build
-curl -sf localhost:5000/health && curl -sf localhost:8000/v2/health/ready   # both ready
-
-# 2) seed the baseline model: model_v0.pkl -> ONNX (parity-checked) -> register v1, alias @champion
-MLFLOW_TRACKING_URI=http://localhost:5000 python serving/seed_registry.py
-docker compose -f serving/docker-compose.yml exec model-sync python sync.py reconcile  # load @champion into Triton
-
-# 3) predict
-curl -s -X POST localhost:8080/predict -H 'Content-Type: application/json' -d '{
-  "search_id":"P0010000","price_ratio":0.80,"lead_time_days":19,"star_rating":4,
-  "promo_flag":0,"day_of_week":4,"device":"mobile","market":"ID"}'
+make venv        # Phase 1 — create .venv + install host deps (uses uv if present, else pip)
+make up          # Phase 2 — build + start the stack (mlflow, triton, gateway, model-sync, airflow);
+                 #           waits until MLflow (:5000) + Triton (:8000) are healthy
+make bootstrap   # Phase 3 — seed model_v0 -> ONNX (parity-checked) -> @champion, load into Triton,
+                 #           and fire a sample /predict
 #  -> {"proba":...,"model_version":"1","variant":"champion"}
 ```
 
+One-shot equivalent: **`make quickstart`** (venv → up → seed → reconcile → predict).
+
 ### Daily drift simulation (Deliverable #2)
 ```bash
-MLFLOW_TRACKING_URI=http://localhost:5000 python monitoring/run_simulation.py
-#  replays days 1..60; per-day log-loss + rolling avg; drift flag first fires ~day 31.
-#  (Or run one day at a time via the drift DAG — see below.)
+make drift-sim   # replays days 1..60; per-day log-loss + rolling-7 avg; on a drift edge it retrains
+                 # inline (gate on D-1) and logs the series to MLflow (experiment production-monitoring)
 ```
 
-### A/B test (Deliverable #1) + measurement
+### A/B test with significance (Deliverable #1)
 ```bash
-TOKEN=local-dev-admin-token; AUTH=(-H "Authorization: Bearer $TOKEN")
-# register a challenger (@challenger), load it, split traffic:
-MLFLOW_TRACKING_URI=http://localhost:5000 python serving/seed_registry.py --alias challenger
-docker compose -f serving/docker-compose.yml exec model-sync python sync.py reconcile
-curl -s "${AUTH[@]}" -X POST localhost:8080/admin/split -d '{"challenger_pct":50}'
-# route a labeled day through the split, then compare per-variant log-loss + SRM (-> MLflow):
-python monitoring/ab_analysis.py --day 45
+make ab-demo     # one-shot: register a different-algo (HistGB) challenger -> @challenger, load it,
+                 # split 50/50, replay a day of traffic, then MEASURE (per-variant + significance)
 ```
+Or step-by-step, with knobs:
+```bash
+make challenger                # train + register @challenger (HistGB), load into Triton
+make split PCT=50              # set the gateway traffic split
+make ab-traffic FROM=43 TO=47  # replay days 43..47 through /predict (dual-variant prediction logs)
+make ab FROM=43 TO=47 METRIC=conversion   # pooled analysis: SRM guardrail + conversion z-test +
+                                          # log-loss t-test/bootstrap CI -> WINS/LOSES/INCONCLUSIVE
+```
+Single day: `make ab DAY=45` (default `METRIC=log_loss`). Results log to MLflow experiment
+`ab-experiments`.
 
 ### Promote / rollback (Deliverable #1)
 ```bash
-curl -s "${AUTH[@]}" -X POST localhost:8080/admin/promote     # @champion -> challenger version
-curl -s "${AUTH[@]}" -X POST localhost:8080/admin/rollback    # @champion -> prior version
-curl -s "${AUTH[@]}" -X POST localhost:8080/admin/split -d '{"challenger_pct":0}'  # instant kill-switch
+make promote      # @champion -> challenger version (fail-closed Triton reload)
+make rollback     # @champion -> prior version
+make split PCT=0  # instant kill-switch: drain challenger traffic, no registry change
 ```
 
 ### Retraining via Airflow (Deliverable #3)
+```bash
+make airflow      # wait for the UI, unpause both DAGs, print URL + creds
+```
 Airflow UI at **http://localhost:8081** (`admin` / `admin`). Two DAGs:
 - `hotel_conversion_drift_monitor` — daily drift check; on a drift edge it **triggers** the retrainer.
 - `hotel_conversion_retraining` — `assemble_window(≤D-2) → train → gate(D-1) → promote`.
@@ -90,16 +94,17 @@ Trigger with config (required): **Trigger DAG w/ config** → `{"eval_day": 32}`
 
 ### Teardown
 ```bash
-docker compose -f serving/docker-compose.yml down          # keep data volumes
-docker compose -f serving/docker-compose.yml down -v       # wipe MLflow/registry too
+make down         # stop the stack (keep data volumes)
+make down-clean   # stop + WIPE volumes (fresh MLflow/registry)
 ```
 
 ## Repo layout
 ```
+Makefile            # one entry point for the whole demo (make help)
 serving/            # #1 gateway (Go), triton config, model-sync (MLflow<->Triton), seed_registry,
                     #    registry_utils (shared ONNX convert/parity/register), docker-compose, airflow/
-monitoring/         # #2 drift_monitor + run_simulation + ab_analysis + drift DAG
-orchestration/      # #3 retrain.py (window/train/gate/promote) + retraining DAG
+monitoring/         # #2 drift_monitor + run_simulation + ab_analysis + replay_traffic + drift DAG
+orchestration/      # #3 retrain.py (window/train/gate/promote) + register_challenger + retraining DAG
 agentic/            # #4 agentic loop (PARKED — built, not run; see archive/AUTONOMOUS_LOOP.md)
 docs/img/           # rendered system diagram (png + svg)
 archive/            # superseded drafts (WRITE-UP v1, SYSTEM_DIAGRAM) + per-deliverable design docs
