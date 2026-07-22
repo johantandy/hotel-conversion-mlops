@@ -1,0 +1,8 @@
+Drop result screenshots here (referenced by WRITE-UP-v2.md §Results):
+  01-drift-monitoring.png     MLflow production-monitoring: daily/rolling7 loss + drift flag
+  02-ab-experiments.png       MLflow ab-experiments: per-variant metrics + significance verdict
+  03-registry-aliases.png     MLflow registry: versions + @champion/@challenger aliases
+  04-airflow-drift-retrain.png Airflow: drift DAG -> retraining DAG, both green
+  05-airflow-weekly-dags.png  Airflow: the two @weekly agentic DAGs
+  06-agentic-search.png       MLflow agentic-search (or a code-loop PR/diff)
+Redact any secrets / internal URLs before committing.

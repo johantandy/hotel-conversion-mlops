@@ -22,9 +22,16 @@ __pycache__/
 # --- misc ---
 .DS_Store
 
+# --- Local secrets / credentials (NEVER commit; .env.example is the committed template) ---
+.env
+.env.*
+!.env.example
+
 # --- Compiled Go binary (built inside the Docker image; never commit) ---
 serving/gateway/gateway
 
+# --- Autonomous code-loop scratch worktrees (agentic #4) ---
+.agentic_worktrees/
+
 # --- TEMPORARILY excluded from the initial GitHub push (remove these two lines to include) ---
 archive/
-agentic/

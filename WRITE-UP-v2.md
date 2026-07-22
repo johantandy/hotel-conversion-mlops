@@ -35,7 +35,7 @@ flowchart TB
         direction TB
         MON["#2 drift_monitor DAG<br/>compute_loss + check_drift<br/>(window7, ratio1.15, consec3)<br/>edge-trigger drift_event"]
         RET["#3 retraining DAG<br/>assemble window ≤ D-2 → train (&lt;1min)<br/>ONNX + parity → register @challenger<br/>eval_gate on D-1 → auto-promote"]
-        AG["#4 agentic loop (designed, parked)<br/>LLM propose spec → validate → train_and_eval<br/>select best → same gate (cannot promote directly)"]
+        AG["#4 agentic loops (built)<br/>model: LLM propose spec → same gate (no promote tool)<br/>code: sandboxed worktree edits → checks → PR (human merges)"]
     end
 
     CL["Claude (Agent SDK)<br/>tool use + structured spec schema"]
@@ -132,6 +132,72 @@ A drift event triggers the retraining DAG: assemble the window ending at **≤ D
 (< 1 min) within the fixed feature schema, ONNX-convert + parity-check, register it as `@challenger`,
 then run the **eval_gate** on the held-out **D-1** slice — promote only if the candidate's log-loss
 beats the champion's by the margin. Gate **pass → auto-promote** via fail-closed sync; gate **fail →
-escalate** to the agentic search (#4, designed/parked). Airflow hosts both DAGs (drift → retraining via
+escalate** to the agentic search (#4). Airflow hosts both DAGs (drift → retraining via
 `TriggerDagRunOperator`); the same functions run inline in `monitoring/run_simulation.py` for a
 no-Airflow local demo.
+
+## Agentic self-improvement (#4)
+
+Two loops, one principle: **the LLM proposes, a deterministic check (or a human) disposes.** The
+model never has direct power over production — its authority is bounded by which tools exist.
+
+**(a) Model loop** (`agentic/agent.py`). On a retrain gate-fail escalation, Claude proposes candidate
+**model specs** — strictly within the DS lever set + fixed feature schema (`model_family`,
+hyperparams, calibration, scaling, feature interactions), validated before anything trains. Its only
+tools are `profile_window` / `train_and_eval` / `tune_family` — **there is no `promote` tool**; the
+data-latency bounds (train ≤ D-2, gate on D-1) are enforced by the tools, and every candidate goes
+through the same deterministic `eval_gate`. So the worst a bad proposal can do is waste a budgeted
+training run (bounded: iters / tokens / wall-clock). On the **drift-escalation** path it auto-promotes
+the gate-winner; on the **scheduled weekly** path (`auto_promote=False`) it only **stages** the winner
+as `@challenger` for a human to `make promote`.
+
+**(b) Code loop** (`agentic/code_loop/`). An autonomous agent that improves the **codebase** and opens
+a **pull request** for review. It works in a throwaway **git worktree** (off `HEAD`, on a new branch —
+never your working tree or `main`), and its file tools enforce a **scope fence** in code, not prompt:
+edits are confined to an allowlist (`monitoring/`, `orchestration/`) and hard-deny secrets, `.github`,
+Docker, dependency pins, data, and model binaries. Nothing finalizes until it **passes checks**
+(`py_compile` on changed files + an optional command). It then commits to the branch and runs
+`gh pr create` — it **never merges**. The **PR is the human-approval gate**.
+
+Both loops run on demand (`make agentic` / `make code-agent TASK="…"`) and on a **weekly Airflow DAG**
+(`hotel_conversion_agentic_weekly`, `hotel_conversion_code_agent_weekly`), both human-gated on the
+scheduled path. LLM access is via the Anthropic SDK (direct key or a LiteLLM proxy — env-configured),
+with every proposal + rationale audited to MLflow.
+
+## Results (verified runs)
+
+Screenshots from live runs — proof the pipeline works without re-running the full stack (which a
+reviewer may not, and the agentic loops need an LLM key). Drop the PNGs at the paths below; each
+caption says how to reproduce it. **Redact any secrets / internal URLs before committing.**
+
+### #1 Serving + registry
+![registry aliases](docs/img/results/03-registry-aliases.png)
+MLflow model registry: versions with the `@champion` / `@challenger` aliases (no-alias = archived),
+each carrying its ONNX artifact + `baseline_loss` + parity metric. Reproduce: `make bootstrap` →
+`make challenger`.
+
+### #2 Drift monitoring
+![drift monitoring](docs/img/results/01-drift-monitoring.png)
+Experiment `production-monitoring`: daily log-loss vs the rolling-7 average vs the `baseline×1.15`
+band; the drift flag first fires ~day 31. Reproduce: `make drift-sim`.
+
+### #1/A-B — A/B with significance
+![ab experiments](docs/img/results/02-ab-experiments.png)
+Experiment `ab-experiments`: per-variant log-loss / AUC / conversion, the SRM guardrail, and the
+`WINS / LOSES / INCONCLUSIVE` verdict. Reproduce: `make ab-demo` (or `make ab FROM=43 TO=47`).
+
+### #3 Retraining orchestration
+![airflow drift -> retrain](docs/img/results/04-airflow-drift-retrain.png)
+Airflow: the drift DAG triggering the retraining DAG (`assemble_window ≤D-2 → train → gate D-1 →
+promote`), both green. Reproduce: `make airflow`, trigger `hotel_conversion_drift_monitor` w/
+`{"eval_day": 31}`.
+
+### #4 Agentic — scheduled loops + a run
+![airflow weekly agentic DAGs](docs/img/results/05-airflow-weekly-dags.png)
+Airflow DAG list showing the two `@weekly` agentic DAGs (model loop → stages `@challenger`; code loop
+→ opens a PR). Reproduce: `make airflow`.
+
+![agentic search](docs/img/results/06-agentic-search.png)
+Experiment `agentic-search` (or a code-loop PR/diff): the candidate iterations + rationale the agent
+produced, each through the same deterministic gate. Reproduce: `make agentic EVAL_DAY=46` /
+`make code-agent TASK="…"`.

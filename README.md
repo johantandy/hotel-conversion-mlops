@@ -1,9 +1,10 @@
-# Hotel-Conversion Model — Serving + Drift + Retraining + A/B
+# Hotel-Conversion Model — Serving + Drift + Retraining + A/B + Agentic
 
 Productionizes the given hotel-search conversion model (`model_v0.pkl`) into a closed-loop MLOps
 pipeline: **serve → log predictions + delayed labels → detect drift → retrain on recent data →
 gate on held-out data → promote the winner → monitor against its new baseline.** A/B testing,
-promote/rollback, and a daily drift simulation are all included and verified end-to-end on Docker.
+promote/rollback, and a daily drift simulation are verified end-to-end on Docker; a two-part agentic
+self-improvement layer (a **model** loop and a PR-proposing **code** loop) sits on top.
 
 > The original take-home prompt is preserved in **[TASK.md](TASK.md)**.
 > The overview — system diagram + a brief of every component — is in **[WRITE-UP-v2.md](WRITE-UP-v2.md)**.
@@ -19,7 +20,7 @@ promote/rollback, and a daily drift simulation are all included and verified end
 | **Promote / rollback** — alias moves + Triton reload, fail-closed | ✅ verified live | `serving/model_sync/` |
 | **Drift simulation** — daily `compute_loss` + `check_drift`, edge-triggered event | ✅ verified live | `monitoring/` |
 | **Retraining orchestration** — window ≤D-2 → gate on D-1 → promote; Airflow DAGs | ✅ verified live | `orchestration/`, `serving/airflow/` |
-| **Agentic self-improvement loop** | ⏸ **parked** — built + reviewed + compiles, **not run live** (needs `ANTHROPIC_API_KEY`) | `agentic/`, `archive/AUTONOMOUS_LOOP.md` |
+| **Agentic self-improvement (#4)** — **model loop** (LLM proposes specs → deterministic gate) + **code loop** (sandboxed edits → checks → PR for human review) | ✅ **verified live** — model loop runs the gated search; code loop auto-opened a real PR | `agentic/`, `agentic/code_loop/` |
 
 ## Architecture (one paragraph)
 A **Go gateway** (`:8080`) is the low-latency front door — validation, deterministic A/B split,
@@ -85,12 +86,40 @@ make split PCT=0  # instant kill-switch: drain challenger traffic, no registry c
 
 ### Retraining via Airflow (Deliverable #3)
 ```bash
-make airflow      # wait for the UI, unpause both DAGs, print URL + creds
+make airflow      # wait for the UI, unpause all DAGs, print URL + creds
 ```
-Airflow UI at **http://localhost:8081** (`admin` / `admin`). Two DAGs:
+Airflow UI at **http://localhost:8081** (`admin` / `admin`). DAGs:
 - `hotel_conversion_drift_monitor` — daily drift check; on a drift edge it **triggers** the retrainer.
 - `hotel_conversion_retraining` — `assemble_window(≤D-2) → train → gate(D-1) → promote`.
-Trigger with config (required): **Trigger DAG w/ config** → `{"eval_day": 32}`.
+- `hotel_conversion_agentic_weekly` — `@weekly` model loop; stages `@challenger` for human approval.
+- `hotel_conversion_code_agent_weekly` — `@weekly` code loop; opens a PR for human review.
+
+Trigger the drift/retrain DAGs with config: **Trigger DAG w/ config** → `{"eval_day": 32}`. The two
+weekly agentic DAGs need the `ANTHROPIC_*`/`AGENTIC_*` env set at `make up` and the airflow image
+rebuilt (it bakes `anthropic`); without a key they raise a clear error instead of running.
+
+### Agentic self-improvement (Deliverable #4)
+Needs an LLM key — either `ANTHROPIC_API_KEY`, or a proxy via `ANTHROPIC_AUTH_TOKEN` +
+`ANTHROPIC_BASE_URL` (e.g. LiteLLM); model names are env-overridable (`AGENTIC_MODEL`,
+`AGENTIC_ESCALATION_MODEL`). The code loop's **autonomous PR** additionally needs a **fine-grained
+GitHub PAT** (`GITHUB_TOKEN`) scoped to the repo with **Contents: R/W + Pull requests: R/W**. Put
+them all in `.env` (see **[.env.example](.env.example)** — `.env` is gitignored, never commit it):
+```bash
+cp .env.example .env                    # then fill in your values
+set -a && source .env && set +a         # export for the make targets (compose auto-loads .env for `make up`)
+
+# (a) MODEL loop — bounded search on a drift escalation. LLM proposes model specs (fixed feature
+#     schema), every candidate goes through the SAME deterministic gate; it has no promote tool.
+make agentic EVAL_DAY=46
+
+# (b) CODE loop — sandboxed agent improves the codebase and opens a PR for human review.
+#     Works in a git worktree (never your tree/main); edits confined to an allowlist; must pass
+#     py_compile before it finalizes; NEVER merges.
+make code-agent TASK="add a --quiet flag to monitoring/run_simulation.py"
+```
+Both also run on a **weekly Airflow DAG** (see below), human-gated on the scheduled path (the model
+loop stages `@challenger` for `make promote`; the code loop opens a PR). Guardrails are enforced by
+the tools, not the prompt. Design: [WRITE-UP-v2.md](WRITE-UP-v2.md) §Agentic, [archive/AUTONOMOUS_LOOP.md](archive/AUTONOMOUS_LOOP.md).
 
 ### Teardown
 ```bash
@@ -105,7 +134,7 @@ serving/            # #1 gateway (Go), triton config, model-sync (MLflow<->Trito
                     #    registry_utils (shared ONNX convert/parity/register), docker-compose, airflow/
 monitoring/         # #2 drift_monitor + run_simulation + ab_analysis + replay_traffic + drift DAG
 orchestration/      # #3 retrain.py (window/train/gate/promote) + register_challenger + retraining DAG
-agentic/            # #4 agentic loop (PARKED — built, not run; see archive/AUTONOMOUS_LOOP.md)
+agentic/            # #4 model loop (agent.py) + code_loop/ (PR agent) + dags/ (two @weekly DAGs)
 docs/img/           # rendered system diagram (png + svg)
 archive/            # superseded drafts (WRITE-UP v1, SYSTEM_DIAGRAM) + per-deliverable design docs
 train.py, helper_functions.py, model_v0.pkl, candidate_data/   # given
@@ -113,13 +142,18 @@ train.py, helper_functions.py, model_v0.pkl, candidate_data/   # given
 ```
 
 ## Docs
-- **[WRITE-UP-v2.md](WRITE-UP-v2.md)** — the overview: system diagram + a brief of every component.
+- **[WRITE-UP-v2.md](WRITE-UP-v2.md)** — the overview: system diagram + a brief of every component
+  (+ a **Results** section with screenshots from live runs).
 - **[CONTRACTS.md](CONTRACTS.md)** / **[DOWNSTREAM_CONTRACTS.md](DOWNSTREAM_CONTRACTS.md)** — frozen interfaces.
 - **[archive/](archive/)** — superseded WRITE-UP v1 + SYSTEM_DIAGRAM, and the per-deliverable design docs
   (`SERVING_PLAN`, `DRIFT_PLAN`, `ORCHESTRATION_PLAN`, `AGENTIC_PLAN`, `AUTONOMOUS_LOOP`).
 
 ## Notes
-- The **agentic loop is parked**: fully implemented and code-reviewed, but not run live (it needs
-  `ANTHROPIC_API_KEY` + `pip install anthropic optuna`). Its deterministic half (train/gate/promote)
-  is the same code the retraining + A/B paths exercise. Design: [archive/AUTONOMOUS_LOOP.md](archive/AUTONOMOUS_LOOP.md).
+- **Agentic (#4)** is **verified live** end-to-end: the model loop runs the gated candidate search,
+  and the code loop made a scoped edit → passed checks → committed → **auto-opened a real PR**
+  (needs an LLM key + a fine-grained GitHub PAT with Contents + Pull-requests write). Guardrails are
+  enforced by the tools, not the prompt (scope fence, data-latency bounds, checks-gate, no direct
+  promote/merge). Governing principle: **the LLM proposes, a deterministic gate or a human disposes**
+  — model candidates go through the same gate as #3; the code loop's output is a PR a human merges.
+  Design: [archive/AUTONOMOUS_LOOP.md](archive/AUTONOMOUS_LOOP.md).
 - The registry uses **aliases** (`@champion`/`@challenger`), not the deprecated MLflow Stages.

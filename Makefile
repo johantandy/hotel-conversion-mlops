@@ -8,10 +8,13 @@ TOKEN   ?= local-dev-admin-token
 DAY     ?= 45
 PCT     ?= 50
 METRIC  ?= log_loss
+EVAL_DAY ?= 46
+MARGIN  ?= 0.01
+ITERS   ?= 6
 # Optional A/B period: `make ab FROM=43 TO=47` pools days 43..47; unset => single-day DAY.
 
 .DEFAULT_GOAL := help
-.PHONY: help venv up down down-clean seed reconcile predict bootstrap drift-sim challenger split ab-traffic ab ab-demo promote rollback airflow ps logs quickstart
+.PHONY: help venv up down down-clean seed reconcile predict bootstrap drift-sim challenger split ab-traffic ab ab-demo promote rollback airflow ps logs agentic code-agent quickstart
 
 help:  ## show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -84,6 +87,13 @@ ab:  ## A/B analysis + significance -> MLflow (usage: make ab DAY=45 | make ab F
 ab-demo: challenger split ab-traffic ab  ## one-shot A/B: challenger -> split -> traffic -> measure
 	@echo "✅ A/B demo complete — see MLflow 'ab-experiments' at :5000 (per-variant log-loss + SRM)"
 
+agentic:  ## #4 run the agentic search for a drift escalation (needs ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL; usage: make agentic EVAL_DAY=46)
+	$(MLFLOW) $(PY) agentic/agent.py --eval-day $(EVAL_DAY) --margin $(MARGIN) --max-iters $(ITERS)
+
+code-agent:  ## #4 code loop — sandboxed PR-proposing agent (needs ANTHROPIC_* env; usage: make code-agent TASK="...")
+	@test -n "$(TASK)" || { echo 'usage: make code-agent TASK="what to improve"'; exit 1; }
+	$(PY) agentic/code_loop/agent.py "$(TASK)"
+
 promote:  ## promote @challenger -> @champion (needs a @challenger loaded)
 	@curl -s -H "Authorization: Bearer $(TOKEN)" -X POST localhost:8080/admin/promote; echo
 
@@ -99,9 +109,14 @@ airflow:  ## wait for the Airflow UI, unpause both DAGs, print URL + creds
 	done
 	-@docker exec hotel-conversion-serving-airflow-scheduler-1 airflow dags unpause hotel_conversion_drift_monitor >/dev/null 2>&1
 	-@docker exec hotel-conversion-serving-airflow-scheduler-1 airflow dags unpause hotel_conversion_retraining >/dev/null 2>&1
+	-@docker exec hotel-conversion-serving-airflow-scheduler-1 airflow dags unpause hotel_conversion_agentic >/dev/null 2>&1
+	-@docker exec hotel-conversion-serving-airflow-scheduler-1 airflow dags unpause hotel_conversion_agentic_weekly >/dev/null 2>&1
+	-@docker exec hotel-conversion-serving-airflow-scheduler-1 airflow dags unpause hotel_conversion_code_agent_weekly >/dev/null 2>&1
 	@echo "🌐 Airflow UI: http://localhost:8081   (admin / admin)"
-	@echo "   DAGs: hotel_conversion_drift_monitor, hotel_conversion_retraining (unpaused)"
-	@echo "   Trigger w/ config, e.g.  {\"eval_day\": 32}"
+	@echo "   DAGs: hotel_conversion_drift_monitor, hotel_conversion_retraining,"
+	@echo "         hotel_conversion_agentic_weekly (@weekly model loop -> stages @challenger),"
+	@echo "         hotel_conversion_code_agent_weekly (@weekly code loop -> opens a PR)"
+	@echo "   Trigger w/ config, e.g.  {\"eval_day\": 32}   (both weekly loops need ANTHROPIC_* env at 'make up')"
 
 ps:  ## show stack status
 	$(COMPOSE) ps

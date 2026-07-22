@@ -39,6 +39,18 @@ x-airflow-common: &airflow-common
     TRITON_URL: "http://triton:8000"
     MODEL_REPOSITORY_PATH: "/models"
     REGISTERED_MODEL_NAME: "hotel-conversion"
+    # Agentic loop (#4) auth + model aliases — passed THROUGH from the host env so the LiteLLM
+    # virtual key never lives in the repo. Empty when unset; the weekly agentic task then raises a
+    # clear auth error instead of running. Set these in the shell before `make up` to enable it.
+    ANTHROPIC_AUTH_TOKEN: "${ANTHROPIC_AUTH_TOKEN:-}"
+    ANTHROPIC_BASE_URL: "${ANTHROPIC_BASE_URL:-}"
+    ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+    AGENTIC_MODEL: "${AGENTIC_MODEL:-claude-sonnet-5}"
+    AGENTIC_ESCALATION_MODEL: "${AGENTIC_ESCALATION_MODEL:-claude-opus-4-8}"
+    # GitHub token for the CODE loop to autonomously push the branch + open a PR (repo scope).
+    # Passed through from the host env; empty when unset -> the loop falls back to committing a
+    # branch + printing the push/PR commands. The loop opens PRs but NEVER merges.
+    GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
   volumes:
     - ../:/opt/project              # repo code (rw: drift DAG writes drift_history.csv/events)
     - ./airflow/dags:/opt/airflow_dags:ro

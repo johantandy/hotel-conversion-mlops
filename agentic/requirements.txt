@@ -1,0 +1,13 @@
+# Deliverable #4 (agentic self-improvement loop) — installed into the repo .venv (Python 3.11).
+# Runtime needs ANTHROPIC_API_KEY set in the environment.
+anthropic
+optuna
+mlflow==2.14.1
+scikit-learn
+skl2onnx
+onnx
+onnxruntime
+pandas
+numpy
+# Airflow only needed to run the DAG; the agent runs as a plain .venv job / inline in the sim.
+apache-airflow
