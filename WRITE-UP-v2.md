@@ -164,6 +164,46 @@ Both loops run on demand (`make agentic` / `make code-agent TASK="…"`) and on 
 scheduled path. LLM access is via the Anthropic SDK (direct key or a LiteLLM proxy — env-configured),
 with every proposal + rationale audited to MLflow.
 
+## Key decisions & trade-offs
+
+- **Go gateway + Triton/ONNX, not a Python service around the pickle.** Keeps Python at *train* time
+  only; the request path is language-agnostic and gets multi-version management for free. *Cost:* an
+  ONNX conversion step that must be parity-gated (≤1e-5), plus one network hop.
+- **DIY model-sync, not the `mlflow-triton-plugin`.** The plugin's deployment-name model doesn't fit
+  our alias→champion/challenger mapping (we'd end up wrapping it anyway); ~100 lines we own is smaller
+  and fully transparent. *Cost:* it's ours to maintain.
+- **MLflow aliases (`@champion`/`@challenger`), not Stages** — Stages are deprecated (MLflow 2.9+).
+- **Drift history in MLflow metrics, no separate DB.** One source of truth; read *causally*
+  (steps ≤ eval_day) so a persistent store can't leak future days into the signal.
+- **Data-latency encoded, not assumed:** fit ≤ **D-2**, gate on held-out **D-1**; edge-trigger +
+  cooldown. Labels are delayed, and this prevents both future-leakage and retrain thrash.
+- **Auto-promote on gate pass via the existing model-sync; the fail path escalates, it doesn't ship.**
+  No new mechanism, and a load that isn't READY never takes traffic (fail-closed).
+- **Two rollback levers:** instant gateway `split=0` (drains bad traffic in seconds) + registry
+  repoint (durable, near-instant since Triton still holds the files).
+- **Agentic: LLM proposes, deterministic gate disposes.** No `promote` tool (model loop) and PR-as-
+  approval (code loop) — the worst a bad proposal can do is waste a training run or leave an unmerged PR.
+
+## How AI was used to build this
+
+Built with AI (Claude / Claude Code) as a pair-engineer — and the build discipline is *the same pattern
+the product uses:* **AI proposes, deterministic checks dispose.**
+
+- **Contract-first, parallel build.** Freeze a shared interface (`CONTRACTS.md` /
+  `DOWNSTREAM_CONTRACTS.md`) → implement components in parallel against it → integrate + static-verify →
+  an **adversarial review** across dimensions (correctness, the latency rule, agentic-safety,
+  byte-level conformance). Those reviews surfaced **9** findings (serving) + **13** (downstream) — all
+  fixed; a **14th** (a future-leak drift bug) was caught in live verification, not review.
+- **Checks were the arbiters, not the model's say-so:** frozen contracts, `py_compile` / `go build`,
+  ONNX **parity checks**, the **eval gate**, and **live Docker runs**. Nothing shipped that a check
+  didn't pass.
+- **AI got things wrong and the checks caught them** — stated honestly: clean-checkout dependency pins
+  (sklearn ≥1.7 for the pickled model, `mlflow<3` to match the 2.14.1 server, `setuptools` for
+  `pkg_resources` under a `uv` venv), a causal-history drift bug that mis-fired on day 1, and the
+  Stages→aliases migration. Each surfaced from a *failing run*, not a hunch.
+- The later work (the A/B significance layer, both agentic loops, the Makefile, these docs) was built
+  the same way — interactively with AI, each piece **verified live before being called done**.
+
 ## Results (verified runs)
 
 Screenshots from live runs — proof the pipeline works without re-running the full stack (which a
